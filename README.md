@@ -3,6 +3,7 @@
 Penjejak harian untuk hafazan al-Quran mengikut 604 muka Mushaf Madinah.
 
 - Tanda muka yang dihafal dan dimurajaah setiap hari
+- **Tasmik wajib:** muka hanya boleh ditanda dihafal selepas rakaman bacaan dari ingatan (sekurang-kurangnya 30 saat) disimpan
 - Peratus ke arah khatam, baki muka dan anggaran tarikh khatam
 - Peta mushaf 30 juz
 - Graf 14 hari lepas
@@ -11,7 +12,7 @@ Penjejak harian untuk hafazan al-Quran mengikut 604 muka Mushaf Madinah.
 ## Cara guna
 
 Buka `index.html` dalam pelayar. Tiada pemasangan atau pelayan diperlukan.
-Data disimpan dalam `localStorage` pelayar pada peranti itu sahaja.
+Tanda disimpan dalam `localStorage`, dan rakaman tasmik dalam IndexedDB, pada peranti itu sahaja.
 
 ## Terbitkan dengan GitHub Pages
 

@@ -98,6 +98,14 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .dlg h3{margin:0;font-size:24px}
 .dlg p{margin:0;color:var(--mute);font-size:15px}
 .dlg .btn{width:100%}
+.rtime{font-size:44px;font-weight:800;text-align:center;font-variant-numeric:tabular-nums;color:var(--ink);margin:6px 0}
+.rtime.on{color:var(--warn)}
+.rtime.on::before{content:"● ";font-size:.5em;vertical-align:middle;animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+.rarea{display:grid;gap:10px}
+.rarea audio,.dlg audio{width:100%}
+.rmsg{margin:0;font-size:15px;font-weight:600}
+.rmsg.bad{color:var(--warn)}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#14231c;color:#fff;border-radius:12px;padding:10px 12px 10px 16px;display:flex;gap:12px;align-items:center;font-size:15px;box-shadow:0 6px 20px rgba(0,0,0,.3);max-width:calc(100% - 32px);z-index:10}
 .toast[hidden]{display:none}
 .toast button{min-height:40px;border:0;border-radius:8px;background:#f3d48b;color:#2a1d00;font-weight:700;padding:0 12px}
@@ -175,7 +183,7 @@ footer{color:var(--mute);font-size:13px;padding:4px 0 40px}
   </section>
  </div>
 
- <footer id="foot">Tanda anda disimpan dalam pelayar pada peranti ini sahaja. Nama surah ikut susunan Mushaf Madinah 604 muka.</footer>
+ <footer id="foot">Tanda dan rakaman tasmik anda disimpan dalam pelayar pada peranti ini sahaja. Nama surah ikut susunan Mushaf Madinah 604 muka.</footer>
 </main>
 
 <dialog id="dlg"><div class="dlg" id="dlgBody"></div></dialog>
@@ -248,7 +256,7 @@ function renderMap() {
 }
 
 const HINTS = {
- h: "Ketik muka yang anda hafal hari ini. Ketik sekali lagi untuk batalkan.",
+ h: "Ketik muka yang anda hafal hari ini, kemudian rakam tasmik muka itu dari ingatan (sekurang-kurangnya 30 saat). Muka hanya ditanda dihafal selepas rakaman disimpan.",
  r: "Ketik muka yang anda murajaah hari ini. Titik bulat bermaksud sudah dimurajaah hari ini. Titik oren bermaksud belum diulang 7 hari atau lebih.",
  d: "Ketik muka untuk lihat tarikh hafal, kekerapan murajaah dan tambah catatan."
 };
@@ -336,7 +344,7 @@ async function act(n, kind) {
  if (kind === "h") {
   if (d.h && d.h !== t) { openDetail(n); return; }
   if (d.h === t) { next = { h: null, r: d.r }; msg = "Tanda hafal muka " + n + " dibatalkan."; }
-  else { next = { h: t, r: d.r }; msg = "Muka " + n + " ditanda dihafal hari ini."; }
+  else { openTasmik(n); return; }
  } else if (kind === "r") {
   if (!d.h) { showToast("Muka " + n + " belum ditanda dihafal. Tanda dalam mod Hafal baru dahulu.", false); return; }
   if (d.r.includes(t)) { next = { h: d.h, r: d.r.filter(x => x !== t) }; msg = "Murajaah muka " + n + " hari ini dibatalkan."; }
@@ -378,14 +386,109 @@ function openDetail(n) {
  const nc = notesArr.filter(x => x.p === n && !x.ok).length;
  const p3 = document.createElement("p"); if (nc) p3.textContent = nc + " catatan ayat sukar yang belum lancar.";
  body.append(h, p1, p2); if (nc) body.append(p3);
+ const aBox = document.createElement("div"); body.append(aBox);
+ audioGet(n).then(a => {
+  if (!a || !$("dlg").open || $("dlgBody").firstChild !== h) return;
+  revokeUrl(); audioUrl = URL.createObjectURL(new Blob([a.buf], { type: a.type }));
+  const lab = document.createElement("p"); lab.textContent = "Rakaman tasmik (" + fmt(a.sec) + ", " + nice(a.t) + "):";
+  const au = document.createElement("audio"); au.controls = true; au.src = audioUrl; au.preload = "metadata";
+  aBox.append(lab, au);
+ });
  const btn = (txt, fn, pri) => { const b = document.createElement("button"); b.className = "btn" + (pri ? " pri" : ""); b.textContent = txt; b.onclick = () => { $("dlg").close(); fn(); }; body.append(b); };
- if (!d.h) btn("Tanda dihafal hari ini", () => act(n, "h"), true);
+ if (!d.h) btn("Rakam tasmik dan tanda dihafal", () => act(n, "h"), true);
  else if (d.h === t) btn("Batal tanda hafal hari ini", () => act(n, "h"));
  if (d.h) btn(d.r.includes(t) ? "Batal murajaah hari ini" : "Tanda dimurajaah hari ini", () => act(n, "r"), !d.r.includes(t) && d.h !== t);
  btn("Tambah catatan ayat sukar", () => { $("n-muka").value = n; $("n-ayat").focus(); $("nForm").scrollIntoView({ block: "center" }); });
  if (d.h && d.h !== t) btn("Buang semua tanda muka ini", () => act(n, "unh"));
  btn("Tutup", () => {});
  $("dlg").showModal();
+}
+
+/* ---------- tasmik: rakaman audio wajib sebelum tanda hafal ---------- */
+const MIN_SEC = 30;
+const fmt = sec => { sec = Math.max(0, Math.floor(sec)); return Math.floor(sec / 60) + ":" + pad(sec % 60); };
+let dbP = null;
+const idb = () => dbP || (dbP = new Promise((res, rej) => {
+ const r = indexedDB.open("hafazan-tasmik", 1);
+ r.onupgradeneeded = () => r.result.createObjectStore("audio");
+ r.onsuccess = () => res(r.result); r.onerror = () => { dbP = null; rej(r.error); };
+}));
+async function audioPut(n, rec) {
+ const db = await idb();
+ await new Promise((res, rej) => { const tx = db.transaction("audio", "readwrite"); tx.objectStore("audio").put(rec, "p" + n); tx.oncomplete = res; tx.onerror = tx.onabort = () => rej(tx.error); });
+}
+async function audioGet(n) {
+ try { const db = await idb(); return await new Promise((res, rej) => { const r = db.transaction("audio").objectStore("audio").get("p" + n); r.onsuccess = () => res(r.result || null); r.onerror = () => rej(r.error); }); }
+ catch (e) { return null; }
+}
+let rec = null, audioUrl = null;
+const revokeUrl = () => { if (audioUrl) { URL.revokeObjectURL(audioUrl); audioUrl = null; } };
+function stopRec(cancel) {
+ if (!rec) return; const r = rec; rec = null; r.cancel = cancel; clearInterval(r.timer);
+ try { if (r.mr.state !== "inactive") r.mr.stop(); } catch (e) {}
+ r.stream.getTracks().forEach(t => t.stop());
+}
+$("dlg").addEventListener("close", () => { stopRec(true); revokeUrl(); });
+
+function openTasmik(n) {
+ const body = $("dlgBody"); body.textContent = "";
+ const h = document.createElement("h3"); h.textContent = "Tasmik muka " + n;
+ const p = document.createElement("p"); p.textContent = surahAt(n) + " · juz " + juzOf(n) + ". Tutup mushaf, kemudian rakam bacaan muka ini dari ingatan. Muka hanya ditanda dihafal selepas rakaman sekurang-kurangnya " + MIN_SEC + " saat disimpan.";
+ const time = document.createElement("div"); time.className = "rtime"; time.textContent = "0:00";
+ const area = document.createElement("div"); area.className = "rarea";
+ body.append(h, p, time, area);
+ const B = (txt, fn, pri) => { const b = document.createElement("button"); b.className = "btn" + (pri ? " pri" : ""); b.textContent = txt; b.onclick = fn; area.append(b); return b; };
+ const msg = (txt, bad) => { const m = document.createElement("p"); m.className = "rmsg" + (bad ? " bad" : ""); m.textContent = txt; area.append(m); };
+ const idle = () => { area.textContent = ""; time.textContent = "0:00"; time.classList.remove("on"); B("● Mula rakam", start, true); B("Batal", () => $("dlg").close()); };
+
+ async function start() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+   area.textContent = ""; msg("Pelayar ini tidak menyokong rakaman audio. Gunakan Safari (iOS 14.5 ke atas) atau Chrome.", true); B("Tutup", () => $("dlg").close()); return;
+  }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { area.textContent = ""; msg("Mikrofon tidak dibenarkan. Benarkan akses mikrofon untuk app ini, kemudian cuba lagi.", true); B("Cuba lagi", start, true); B("Batal", () => $("dlg").close()); return; }
+  if (!$("dlg").open) { stream.getTracks().forEach(t => t.stop()); return; }
+  const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+  let mr; try { mr = new MediaRecorder(stream, type ? { mimeType: type } : undefined); } catch (e) { mr = new MediaRecorder(stream); }
+  const chunks = [], t0 = Date.now(), me = { stream, mr, cancel: false };
+  mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  mr.onstop = () => { if (me.cancel) return; review(new Blob(chunks, { type: mr.mimeType || type || "audio/mp4" }), (Date.now() - t0) / 1000); };
+  me.timer = setInterval(() => { time.textContent = fmt((Date.now() - t0) / 1000); }, 250);
+  rec = me; mr.start(1000);
+  time.classList.add("on");
+  area.textContent = ""; B("■ Berhenti", () => stopRec(false), true);
+ }
+
+ function review(blob, sec) {
+  time.classList.remove("on"); time.textContent = fmt(sec);
+  revokeUrl(); audioUrl = URL.createObjectURL(blob);
+  area.textContent = "";
+  const au = document.createElement("audio"); au.controls = true; au.src = audioUrl; area.append(au);
+  if (sec < MIN_SEC) {
+   msg("Rakaman terlalu pendek (" + Math.floor(sec) + " saat). Baca sekurang-kurangnya " + MIN_SEC + " saat untuk menanda muka ini.", true);
+   B("● Rakam semula", start, true); B("Batal", () => $("dlg").close()); return;
+  }
+  msg("Dengar semula rakaman anda. Jika bacaan lancar, simpan untuk menanda muka " + n + " dihafal.");
+  const save = B("Simpan dan tanda dihafal", async () => {
+   save.disabled = true; save.textContent = "Menyimpan…";
+   try {
+    await audioPut(n, { buf: await blob.arrayBuffer(), type: blob.type, sec: Math.round(sec), t: today() });
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+   } catch (e) {
+    save.disabled = false; save.textContent = "Simpan dan tanda dihafal";
+    msg("Rakaman tidak dapat disimpan (storan mungkin penuh). Muka belum ditanda.", true); return;
+   }
+   $("dlg").close();
+   const d = pg(n), prev = { h: d.h, r: d.r.slice() };
+   if (await writePage(n, { h: today(), r: d.r })) { last = [[n, prev]]; showToast("Tasmik disimpan. Muka " + n + " ditanda dihafal hari ini.", true); }
+  }, true);
+  B("● Rakam semula", start); B("Batal", () => $("dlg").close());
+ }
+
+ if (!loaded || !pagesCol) return noStore();
+ idle();
+ if (!$("dlg").open) $("dlg").showModal();
 }
 
 /* ---------- events ---------- */
